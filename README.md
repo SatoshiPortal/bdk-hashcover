@@ -11,14 +11,14 @@ Experimental, unaudited, and not for real funds. SHRINCS has no published securi
 ## What it adds
 
 - `crates/shrincs` (`bdk_shrincs`): SHRINCS keys and signatures, on the compact stateful path (548 bytes and up) and the stateless path (5,777 bytes).
-- `bdk_wallet::p2mr`: `wallet_descriptor` builds the descriptor `mr({pk_mr(<ecc>),pk_mr(shrincs(<shrincs>))})`, one address with two spending paths, `<x-only key> OP_CHECKSIG` and `<SHRINCS key> OP_CHECKSHRINCS`. `sign_ecc` and `sign_shrincs` sign PSBTs, and `verify_p2mr_input` checks a spend.
+- `bdk_wallet::p2mr`: `wallet_descriptors` builds a receive and a change descriptor, `mr({pk_mr(<account>/0/*),pk_mr(shrincs(<shrincs>))})` and the same with `/1/*`, for `Wallet::create`. Every address gets a new ECC key and shares one SHRINCS key, and has two spending paths, `<x-only key> OP_CHECKSIG` and `<SHRINCS key> OP_CHECKSHRINCS`. `wallet_descriptor` builds one fixed address, for `Wallet::create_single`. `sign_ecc_xpriv`, `sign_ecc` and `sign_shrincs` sign PSBTs, and `verify_p2mr_input` checks a spend.
 - `bdk_wallet::shrincs`: the SHRINCS signer and its state stores. A stateful SHRINCS signature uses a one-time key that must never be used twice, so the signer records each one before it signs, and signs statelessly when it has no state.
-
-An `mr()` descriptor has no wildcard: use it with `Wallet::create_single`.
 
 ## The miniscript branch
 
 BDK's wallet takes its descriptors from rust-miniscript, which has no descriptor for P2MR outputs. The `miniscript` branch of this repository is rust-miniscript 12.3.8 with an `mr()` descriptor, and `Cargo.toml` pins it by commit.
+
+Miniscript support inside `mr()` is limited: a leaf is either `pk_mr(KEY)`, one key, or `multi_mr(k,KEY,...)`, k of n keys that may mix ECC and SHRINCS. Other miniscript, such as timelocks (`older`, `after`), hash locks and `and`/`or` combinations, is not supported in P2MR leaves. Every other descriptor type works as in rust-miniscript 12.3.8.
 
 ## Tests
 
