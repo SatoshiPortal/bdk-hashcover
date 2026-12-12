@@ -1,16 +1,15 @@
 [package]
 name = "bdk_wallet"
-homepage = "https://bitcoindevkit.org"
 version = "4.0.0-alpha.0"
-repository = "https://github.com/bitcoindevkit/bdk_wallet"
-documentation = "https://docs.rs/bdk_wallet"
-description = "A modern, lightweight, descriptor-based wallet library"
+repository = "https://github.com/SatoshiPortal/bdk-hashcover"
+description = "BDK's wallet with Pay-to-Merkle-Root (BIP 360) and SHRINCS post-quantum signatures, under hashcover's rules. Experimental."
 keywords = ["bitcoin", "wallet", "descriptor", "psbt"]
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 authors = ["Bitcoin Dev Kit Developers"]
 edition = "2024"
 rust-version = "1.85.0"
+publish = false
 
 [package.metadata.docs.rs]
 all-features = true
@@ -22,6 +21,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)', 'cfg(b
 [dependencies]
 bdk_chain = { version = "0.23.3", features = ["miniscript", "serde"], default-features = false }
 bdk_tx = { version = "0.2.0", default-features = false, optional = true }
+bdk_shrincs = { path = "crates/shrincs", version = "0.1.0", default-features = false }
 bitcoin = { version = "0.32.8", features = ["serde", "base64"], default-features = false }
 miniscript = { version = "12.3.8", features = ["serde"], default-features = false }
 rand_core = { version = "0.6.4" }
@@ -35,7 +35,7 @@ bip39 = { version = "3.0.0", optional = true }
 
 [features]
 default = ["std"]
-std = ["bitcoin/std", "bitcoin/rand-std", "miniscript/std", "bdk_chain/std", "bdk_tx?/std"]
+std = ["bitcoin/std", "bitcoin/rand-std", "miniscript/std", "bdk_chain/std", "bdk_tx?/std", "bdk_shrincs/std"]
 compiler = ["miniscript/compiler"]
 all-keys = ["keys-bip39"]
 keys-bip39 = ["bip39"]
@@ -92,3 +92,12 @@ required-features = ["bdk-tx"]
 name = "replace_by_fee"
 required-features = ["bdk-tx"]
 
+
+[workspace]
+members = [".", "crates/shrincs"]
+
+# BDK's wallet takes its descriptors from rust-miniscript, which has no descriptor for P2MR
+# outputs. This repository's `miniscript` branch is rust-miniscript 12.3.8 with an `mr()`
+# descriptor; it is pinned here by commit.
+[patch.crates-io]
+miniscript = { git = "https://github.com/SatoshiPortal/bdk-hashcover", rev = "108dca898e55134956b58eacacaf7a39d69f19eb" }

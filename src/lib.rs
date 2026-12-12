@@ -1,10 +1,6 @@
 #![doc = include_str!("../README.md")]
 // only enables the `doc_cfg` feature when the `docsrs` configuration attribute is defined
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![cfg_attr(
-    docsrs,
-    doc(html_logo_url = "https://github.com/bitcoindevkit/bdk/raw/master/static/bdk.png")
-)]
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![no_std]
 #![warn(missing_docs)]
@@ -33,7 +29,9 @@ pub extern crate serde_json;
 
 pub mod descriptor;
 pub mod keys;
+pub mod p2mr;
 pub mod psbt;
+pub mod shrincs;
 #[cfg(feature = "test-utils")]
 pub mod test_utils;
 

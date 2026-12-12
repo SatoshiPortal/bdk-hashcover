@@ -1561,10 +1561,7 @@ impl Wallet {
                             .cloned()
                             .ok_or(BuildFeeBumpError::TransactionNotFound(outpoint.txid))?;
                         Ok(WeightedUtxo {
-                            satisfaction_weight: self
-                                .public_descriptor(keychain)
-                                .max_weight_to_satisfy()
-                                .expect("descriptor should be satisfiable"),
+                            satisfaction_weight: self.satisfaction_weight(keychain, None, false),
                             utxo: Utxo::Local(LocalOutput {
                                 outpoint,
                                 txout,
@@ -1740,7 +1737,11 @@ impl Wallet {
                                 .inputs
                                 .get_mut(n)
                                 .ok_or(IndexOutOfBoundsError::new(n, length))?;
-                            let original = mem::take(psbt_input);
+                            let mut original = mem::take(psbt_input);
+                            // The P2MR signatures are now in the witness.
+                            original
+                                .proprietary
+                                .retain(|key, _| key.prefix != crate::p2mr::PSBT_P2MR_PREFIX);
                             let final_script_sig =
                                 (!tmp_input.script_sig.is_empty()).then_some(tmp_input.script_sig);
                             let final_script_witness =
@@ -1779,6 +1780,35 @@ impl Wallet {
         }
 
         Ok(finalized)
+    }
+
+    /// The maximum weight of the witness and `scriptSig` needed to spend an output of `keychain`.
+    ///
+    /// `shrincs_sig_size` is the size SHRINCS signatures in Pay-to-Merkle-Root outputs are assumed
+    /// to have; `None` assumes the largest possible signature.
+    pub(crate) fn satisfaction_weight(
+        &self,
+        keychain: KeychainKind,
+        shrincs_sig_size: Option<usize>,
+        p2mr_ecc_spend: bool,
+    ) -> Weight {
+        let descriptor = self.public_descriptor(keychain);
+        // A Pay-to-Merkle-Root output which is going to be spent through an ECC leaf: the weight
+        // of the cheapest leaf satisfiable with secp256k1 keys, if there is one.
+        if p2mr_ecc_spend {
+            if let Ok(miniscript::Descriptor::Mr(mr)) = descriptor.at_derivation_index(0) {
+                if let Some(weight) =
+                    mr.weight_to_satisfy_with_keys(0, |key| key.secp256k1().is_some())
+                {
+                    return weight;
+                }
+            }
+        }
+        match shrincs_sig_size {
+            Some(size) => descriptor.max_weight_to_satisfy_with_shrincs_sig_size(size),
+            None => descriptor.max_weight_to_satisfy(),
+        }
+        .expect("descriptor should be satisfiable")
     }
 
     /// Return the secp256k1 context used for all signing operations.
@@ -1880,10 +1910,11 @@ impl Wallet {
                     params.bumping_fee.is_none() || local_output.chain_position.is_confirmed()
                 })
                 .map(|utxo| WeightedUtxo {
-                    satisfaction_weight: self
-                        .public_descriptor(utxo.keychain)
-                        .max_weight_to_satisfy()
-                        .unwrap(),
+                    satisfaction_weight: self.satisfaction_weight(
+                        utxo.keychain,
+                        params.shrincs_sig_size,
+                        params.p2mr_ecc_spend,
+                    ),
                     utxo: Utxo::Local(utxo),
                 })
                 .collect()
