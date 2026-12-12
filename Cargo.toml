@@ -101,4 +101,4 @@ members = [".", "crates/shrincs"]
 # outputs. This repository's `miniscript` branch is rust-miniscript 12.3.8 with an `mr()`
 # descriptor; it is pinned here by commit.
 [patch.crates-io]
-miniscript = { git = "https://github.com/SatoshiPortal/bdk-hashcover", rev = "108dca898e55134956b58eacacaf7a39d69f19eb" }
+miniscript = { git = "https://github.com/SatoshiPortal/bdk-hashcover", rev = "6db34cb14f8b40e9a9603f52b5036f554a472d39" }
