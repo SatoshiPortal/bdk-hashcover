@@ -1,20 +1,7 @@
-# Security Policy
+# Security
 
-To report security issues, either
+This fork is experimental and must not hold real funds.
 
-- send an email to `security AT bitcoindevkit DOT org` (not for support), or
-- open a security advisory on GitHub at
-[`https://github.com/bitcoindevkit/bdk_wallet/security/advisories`](https://github.com/bitcoindevkit/bdk_wallet/security/advisories).
+Report a security issue in its P2MR or SHRINCS code privately, through a security advisory at `https://github.com/SatoshiPortal/bdk-hashcover/security/advisories/new`.
 
-The following key may be used to communicate sensitive information to BDK via email:
-
-| Name | Fingerprint |
-| ---- | ----------- |
-| `security@bitcoindevkit.org` | `7416 BB25 5E60 E40D 482E 591B 7201 8930 A1FB 3444` |
-
-You can import the key by running the following command:
-```
-gpg --keyserver hkps://keys.openpgp.org --recv-keys 7416BB255E60E40D482E591B72018930A1FB3444
-```
-
-You can also download it from [our website](https://bitcoindevkit.org/foundation/pgp/#security-disclosures).
+Issues in BDK itself belong to BDK: see `https://github.com/bitcoindevkit/bdk_wallet/security`.

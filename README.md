@@ -1,164 +1,43 @@
-<div align="center">
-  <h1>BDK</h1>
+# bdk-hashcover
 
-  <img src="https://raw.githubusercontent.com/bitcoindevkit/bdk/master/static/bdk.png" width="220" />
+A fork of BDK's wallet library, [`bdk_wallet`](https://github.com/bitcoindevkit/bdk_wallet), that receives to and spends from Pay-to-Merkle-Root outputs (P2MR, BIP 360) with secp256k1 and SHRINCS keys, under the rules of the Hashcover node.
 
-  <p>
-    <strong>A modern, lightweight, descriptor-based wallet library written in Rust!</strong>
-  </p>
+Everything else is BDK as of upstream commit `a34ca30c173fdeb945035c229526ddc7d410f721`. The crate keeps the name `bdk_wallet`.
 
-  <p>
-    <a href="https://crates.io/crates/bdk_wallet"><img alt="Crate Info" src="https://img.shields.io/crates/v/bdk_wallet.svg"/></a>
-    <a href="https://github.com/bitcoindevkit/bdk/blob/master/LICENSE"><img alt="MIT or Apache-2.0 Licensed" src="https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg"/></a>
-    <a href="https://github.com/bitcoindevkit/bdk/actions?query=workflow%3ACI"><img alt="CI Status" src="https://github.com/bitcoindevkit/bdk/workflows/CI/badge.svg"></a>
-    <a href="https://codecov.io/github/bitcoindevkit/bdk_wallet" ><img src="https://codecov.io/github/bitcoindevkit/bdk_wallet/graph/badge.svg"/></a>
-    <a href="https://docs.rs/bdk_wallet"><img alt="API Docs" src="https://img.shields.io/badge/docs.rs-bdk_wallet-green"/></a>
-    <a href="https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/"><img alt="Rustc Version 1.85.0+" src="https://img.shields.io/badge/rustc-1.85.0%2B-lightgrey.svg"/></a>
-    <a href="https://discord.gg/d7NkDKm"><img alt="Chat on Discord" src="https://img.shields.io/discord/753336465005608961?logo=discord"></a>
-  </p>
+## Status
 
-  <h4>
-    <a href="https://bitcoindevkit.org">Project Homepage</a>
-    <span> | </span>
-    <a href="https://docs.rs/bdk_wallet">Documentation</a>
-  </h4>
-</div>
+Experimental, unaudited, and not for real funds. SHRINCS has no published security proof, the opcode byte `0xd2` of `OP_CHECKSHRINCS` is provisional, and the rules can still change.
 
-## About
+## What it adds
 
-The `bdk_wallet` project provides a high level descriptor based wallet API for building Bitcoin applications.
+- `crates/shrincs` (`bdk_shrincs`): SHRINCS keys and signatures, on the compact stateful path (548 bytes and up) and the stateless path (5,777 bytes).
+- `bdk_wallet::p2mr`: `wallet_descriptor` builds the descriptor `mr({pk_mr(<ecc>),pk_mr(shrincs(<shrincs>))})`, one address with two spending paths, `<x-only key> OP_CHECKSIG` and `<SHRINCS key> OP_CHECKSHRINCS`. `sign_ecc` and `sign_shrincs` sign PSBTs, and `verify_p2mr_input` checks a spend.
+- `bdk_wallet::shrincs`: the SHRINCS signer and its state stores. A stateful SHRINCS signature uses a one-time key that must never be used twice, so the signer records each one before it signs, and signs statelessly when it has no state.
 
-## Architecture
+An `mr()` descriptor has no wildcard: use it with `Wallet::create_single`.
 
-[`bdk_wallet`] contains the central high level [`Wallet`] type that is built from the other low-level components.
+## The miniscript branch
 
-Core BDK crates that `bdk_wallet` depends on are found in the [`bdk`] repository. This works by
-leveraging the functionality in [`rust-bitcoin`] and [`rust-miniscript`].
+BDK's wallet takes its descriptors from rust-miniscript, which has no descriptor for P2MR outputs. The `miniscript` branch of this repository is rust-miniscript 12.3.8 with an `mr()` descriptor, and `Cargo.toml` pins it by commit.
 
-# BDK Wallet
+## Tests
 
-The `bdk_wallet` provides the [`Wallet`] type which is a simple, high-level
-interface built from the low-level components of [`bdk_chain`]. `Wallet` is a good starting point
-for many simple applications as well as a good demonstration of how to use the other mechanisms to
-construct a wallet. It has two keychains (external and internal) that are defined by
-[miniscript descriptors][`rust-miniscript`] and uses them to generate addresses. When you give it
-chain data it also uses the descriptors to find transaction outputs owned by them. From there, you
-can create and sign transactions.
-
-For details about the API of `Wallet` see the [module-level documentation][`Wallet`].
-
-## Blockchain data
-
-In order to get blockchain data for `Wallet` to consume, you should configure a client from
-an available chain source. Typically you make a request to the chain source and get a response
-that the `Wallet` can use to update its view of the chain.
-
-**Blockchain Data Sources**
-
-* [`bdk_esplora`]: Gets blockchain data from Esplora for updating BDK structures.
-* [`bdk_electrum`]: Gets blockchain data from Electrum for updating BDK structures.
-* [`bdk_bitcoind_rpc`]: Gets blockchain data from Bitcoin Core for updating BDK structures.
-
-**Examples**
-
-* [`examples/esplora_async`](https://github.com/bitcoindevkit/bdk_wallet/blob/master/examples/esplora_async.rs)
-* [`examples/esplora_blocking`](https://github.com/bitcoindevkit/bdk_wallet/blob/master/examples/esplora_blocking.rs)
-* [`examples/electrum`](https://github.com/bitcoindevkit/bdk_wallet/blob/master/examples/electrum.rs)
-* [`examples/bitcoind_rpc`](https://github.com/bitcoindevkit/bdk_wallet/blob/master/examples/bitcoind_rpc.rs)
-
-## Persistence
-
-To persist `Wallet` state use a data storage crate that reads and writes [`ChangeSet`].
-
-**Implementations**
-
-* [`bdk_file_store`]: Stores wallet changes in a simple flat file.
-* `rusqlite`: Stores wallet changes in a SQLite database.
-
-**Example**
-
-```rust,no_run
-use bdk_wallet::rusqlite;
-use bdk_wallet::{KeychainKind, Wallet};
-
-// Open or create a new SQLite database for wallet data.
-let db_path = "my_wallet.sqlite";
-let mut conn = rusqlite::Connection::open(db_path)?;
-
-let network = bitcoin::Network::Testnet;
-let descriptor = "wpkh(tprv8ZgxMBicQKsPdcAqYBpzAFwU5yxBUo88ggoBqu1qPcHUfSbKK1sKMLmC7EAk438btHQrSdu3jGGQa6PA71nvH5nkDexhLteJqkM4dQmWF9g/84'/1'/0'/0/*)";
-let change_descriptor = "wpkh(tprv8ZgxMBicQKsPdcAqYBpzAFwU5yxBUo88ggoBqu1qPcHUfSbKK1sKMLmC7EAk438btHQrSdu3jGGQa6PA71nvH5nkDexhLteJqkM4dQmWF9g/84'/1'/0'/1/*)";
-
-let mut wallet = match Wallet::load()
-    .descriptor(KeychainKind::External, Some(descriptor))
-    .descriptor(KeychainKind::Internal, Some(change_descriptor))
-    .check_network(network)
-    .load_wallet(&mut conn)?
-{
-    Some(wallet) => wallet,
-    None => Wallet::create(descriptor, change_descriptor)
-        .network(network)
-        .create_wallet(&mut conn)?,
-};
-
-// Get a new address to receive bitcoin!
-let address_info = wallet.reveal_next_address(KeychainKind::External);
-
-// Persist new wallet state to database.
-wallet.persist(&mut conn)?;
-
-println!("Next receive address: {}", address_info.address);
-Ok::<_, anyhow::Error>(())
+```sh
+cargo test --workspace
 ```
 
-## Security Policy
+`tests/p2mr_vectors.rs` and `crates/shrincs/tests/node_vectors.rs` check addresses, signature hashes and signatures against the Hashcover node's test vectors. `tests/p2mr.rs` spends both paths through a PSBT. See `tests/data/README.md` for where the vectors come from.
 
-To report a security issue, please refer to the [security policy](SECURITY.md).
+## Credits
 
-## Minimum Supported Rust Version (MSRV)
+- **BDK:** `bdk_wallet`, and everything in this repository not listed below, by the Bitcoin Dev Kit contributors (`https://github.com/bitcoindevkit/bdk_wallet`).
+- **P2MR and SHRINCS in BDK, `bdk_shrincs`, and the `mr()` descriptor:** by Portland.HODL, with `bdk_shrincs` brought to SHRINCS 0.2.0 by russeree (`https://github.com/shrincsnet/bdk-dev`, commit `6c7e049a3416cc3ff1b635511419d62daefa0aec`, and `https://github.com/shrincsnet/rust-miniscript-dev`, branch `p2mr`, commit `5365f5e14b8cd98ed564e226441faf93ed03565c`).
+- **P2MR (BIP 360):** specified by Hunter Beast, Ethan Heilman and Isabel Foxen Duke.
+- **SHRINCS:** specified by conduition, Ethan Heilman, Mikhail Kudinov, Oleksandr Kurbatov, Jonas Nick and remix7531 (draft BIP, `https://github.com/SHRINCS`).
+- **`OP_CHECKSHRINCS`:** specified by Brandon Black (`https://github.com/bitcoin-hashcover/bips`, branch `p2mr-checkshrincs`).
+- **Test vectors:** from the Hashcover node (`https://github.com/bitcoin-hashcover/bitcoin`, commit `81b42da2ec52a6f0a7514cc5867e3a6d68ec232b`), a fork of Bitcoin Core. Portland.HODL contributed its SHRINCS verification and the SHRINCS vectors.
+- **rust-miniscript, rust-bitcoin and rust-secp256k1:** by their contributors.
 
-The libraries in this repository maintain a MSRV of 1.85.0.
+## Licence
 
-To build with the MSRV of 1.85.0 you may need to pin dependencies by running the [`pin-msrv.sh`](./ci/pin-msrv.sh) script.
-
-## Just
-
-This project has a [`justfile`](/justfile) for easy command running. You must have [`just`](https://github.com/casey/just) installed.
-
-To see a list of available recipes: `just -l`
-
-## Testing
-
-### Unit testing
-
-```bash
-just test
-```
-
-# License
-
-Licensed under either of
-
-* Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
-* MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
-
-at your option.
-
-# Contribution
-
-Unless you explicitly state otherwise, any contribution intentionally
-submitted for inclusion in the work by you, as defined in the Apache-2.0
-license, shall be dual licensed as above, without any additional terms or
-conditions.
-
-[`Wallet`]: https://docs.rs/bdk_wallet/latest/bdk_wallet/struct.Wallet.html
-[`ChangeSet`]: https://docs.rs/bdk_wallet/latest/bdk_wallet/struct.ChangeSet.html
-[`bdk`]: https://github.com/bitcoindevkit/bdk
-[`bdk_wallet`]: https://docs.rs/bdk_wallet/latest
-[`bdk_chain`]: https://docs.rs/bdk_chain/latest
-[`bdk_file_store`]: https://docs.rs/bdk_file_store/latest
-[`bdk_electrum`]: https://docs.rs/bdk_electrum/latest
-[`bdk_esplora`]: https://docs.rs/bdk_esplora/latest
-[`bdk_bitcoind_rpc`]: https://docs.rs/bdk_bitcoind_rpc/latest
-[`rust-bitcoin`]: https://docs.rs/bitcoin/latest/bitcoin/
-[`rust-miniscript`]: https://docs.rs/miniscript/latest/miniscript/index.html
+MIT or Apache-2.0, at your option, as BDK (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`). The test vectors come from the Hashcover node, under its MIT licence.
