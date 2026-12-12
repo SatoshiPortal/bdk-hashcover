@@ -52,6 +52,12 @@ pub trait Satisfier<Pk: MiniscriptKey + ToPublicKey> {
         None
     }
 
+    /// Given a key of a Pay-to-Merkle-Root leaf and the hash of the leaf, look up the signature
+    /// by that key for the leaf, as it goes in the witness. See [`crate::descriptor::mr`].
+    fn lookup_mr_sig(&self, _: &crate::descriptor::MrKey, _: &TapLeafHash) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Given a raw `Pkh`, lookup corresponding [`bitcoin::PublicKey`]
     fn lookup_raw_pkh_pk(&self, _: &hash160::Hash) -> Option<bitcoin::PublicKey> { None }
 
@@ -304,6 +310,10 @@ impl<Pk: MiniscriptKey + ToPublicKey, S: Satisfier<Pk>> Satisfier<Pk> for &'_ S 
         (**self).lookup_tap_control_block_map()
     }
 
+    fn lookup_mr_sig(&self, key: &crate::descriptor::MrKey, h: &TapLeafHash) -> Option<Vec<u8>> {
+        (**self).lookup_mr_sig(key, h)
+    }
+
     fn lookup_sha256(&self, h: &Pk::Sha256) -> Option<Preimage32> { (**self).lookup_sha256(h) }
 
     fn lookup_hash256(&self, h: &Pk::Hash256) -> Option<Preimage32> { (**self).lookup_hash256(h) }
@@ -362,6 +372,10 @@ impl<Pk: MiniscriptKey + ToPublicKey, S: Satisfier<Pk>> Satisfier<Pk> for &'_ mu
         &self,
     ) -> Option<&BTreeMap<ControlBlock, (bitcoin::ScriptBuf, LeafVersion)>> {
         (**self).lookup_tap_control_block_map()
+    }
+
+    fn lookup_mr_sig(&self, key: &crate::descriptor::MrKey, h: &TapLeafHash) -> Option<Vec<u8>> {
+        (**self).lookup_mr_sig(key, h)
     }
 
     fn lookup_sha256(&self, h: &Pk::Sha256) -> Option<Preimage32> { (**self).lookup_sha256(h) }
@@ -462,6 +476,20 @@ macro_rules! impl_tuple_satisfier {
                 let &($(ref $ty,)*) = self;
                 $(
                     if let Some(result) = $ty.lookup_raw_pkh_x_only_pk(key_hash) {
+                        return Some(result);
+                    }
+                )*
+                None
+            }
+
+            fn lookup_mr_sig(
+                &self,
+                key: &crate::descriptor::MrKey,
+                h: &TapLeafHash,
+            ) -> Option<Vec<u8>> {
+                let &($(ref $ty,)*) = self;
+                $(
+                    if let Some(result) = $ty.lookup_mr_sig(key, h) {
                         return Some(result);
                     }
                 )*

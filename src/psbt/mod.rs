@@ -269,6 +269,13 @@ impl<'psbt, Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for PsbtInputSatisfie
             .copied()
     }
 
+    fn lookup_mr_sig(&self, key: &crate::descriptor::MrKey, lh: &TapLeafHash) -> Option<Vec<u8>> {
+        self.psbt.inputs[self.index]
+            .proprietary
+            .get(&key.psbt_sig_key(lh))
+            .cloned()
+    }
+
     fn lookup_raw_pkh_pk(&self, pkh: &hash160::Hash) -> Option<bitcoin::PublicKey> {
         self.psbt.inputs[self.index]
             .bip32_derivation
@@ -1176,6 +1183,64 @@ fn update_item_with_descriptor_helper<F: PsbtFields>(
         }
 
         derived
+    } else if let Descriptor::Mr(mr_xpk) = descriptor {
+        let derived = descriptor.derived_descriptor(&secp)?;
+
+        if let Some(check_script) = check_script {
+            if check_script != &derived.script_pubkey() {
+                return Ok((derived, false));
+            }
+        }
+
+        if let Descriptor::Mr(mr_derived) = &derived {
+            let leaves_derived = mr_derived.leaves();
+            let leaves_xpk = mr_xpk.leaf_ecc_keys();
+            debug_assert_eq!(leaves_derived.len(), leaves_xpk.len());
+
+            for (info, leaf_keys) in leaves_derived.iter().zip(leaves_xpk.iter()) {
+                // Only inputs have the fields of a spend.
+                if item.tap_scripts().is_some() {
+                    item.proprietary().insert(
+                        descriptor::mr::psbt_leaf_script_key(&info.control_block),
+                        info.script.to_bytes(),
+                    );
+                }
+
+                for (derived_key, orig_key) in info.leaf.keys().iter().zip(leaf_keys.iter()) {
+                    let (xonly, xpk) = match (derived_key.secp256k1(), orig_key) {
+                        (Some(xonly), Some(xpk)) => (*xonly, *xpk),
+                        _ => continue,
+                    };
+                    let has_origin = match xpk.as_descriptor_public_key() {
+                        DescriptorPublicKey::Single(s) => s.origin.is_some(),
+                        DescriptorPublicKey::XPub(_) | DescriptorPublicKey::MultiXPub(_) => true,
+                    };
+                    if !has_origin {
+                        continue;
+                    }
+                    let full_path = xpk
+                        .full_derivation_path()
+                        .ok_or(descriptor::ConversionError::MultiKey)?;
+                    item.tap_key_origins()
+                        .entry(xonly)
+                        .and_modify(|(tapleaf_hashes, _)| {
+                            if tapleaf_hashes.last() != Some(&info.leaf_hash) {
+                                tapleaf_hashes.push(info.leaf_hash);
+                            }
+                        })
+                        .or_insert_with(|| {
+                            (vec![info.leaf_hash], (xpk.master_fingerprint(), full_path))
+                        });
+                }
+            }
+
+            for (tapleaf_hashes, _) in item.tap_key_origins().values_mut() {
+                tapleaf_hashes.sort();
+                tapleaf_hashes.dedup();
+            }
+        }
+
+        derived
     } else {
         let mut bip32_derivation = KeySourceLookUp(BTreeMap::new(), Secp256k1::verification_only());
         let derived = descriptor
@@ -1204,6 +1269,7 @@ fn update_item_with_descriptor_helper<F: PsbtFields>(
             },
             Descriptor::Wsh(wsh) => *item.witness_script() = Some(wsh.inner_script()),
             Descriptor::Tr(_) => unreachable!("Tr is dealt with separately"),
+            Descriptor::Mr(_) => unreachable!("Mr is dealt with separately"),
         }
 
         derived

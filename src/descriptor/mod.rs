@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod bare;
+pub mod mr;
 mod segwitv0;
 mod sh;
 mod sortedmulti;
@@ -39,6 +40,7 @@ mod tr;
 
 // Descriptor Exports
 pub use self::bare::{Bare, Pkh};
+pub use self::mr::{Mr, MrKey, MrLeaf, MrLeafInfo, MrTree, ShrincsPk};
 pub use self::segwitv0::{Wpkh, Wsh, WshInner};
 pub use self::sh::{Sh, ShInner};
 pub use self::sortedmulti::SortedMultiVec;
@@ -78,6 +80,8 @@ pub enum Descriptor<Pk: MiniscriptKey> {
     Wsh(Wsh<Pk>),
     /// Pay-to-Taproot
     Tr(Tr<Pk>),
+    /// Pay-to-Merkle-Root, with secp256k1 and SHRINCS keys. See the [`mr`] module.
+    Mr(Mr<Pk>),
 }
 
 impl<Pk: MiniscriptKey> From<Bare<Pk>> for Descriptor<Pk> {
@@ -110,6 +114,11 @@ impl<Pk: MiniscriptKey> From<Tr<Pk>> for Descriptor<Pk> {
     fn from(inner: Tr<Pk>) -> Self { Descriptor::Tr(inner) }
 }
 
+impl<Pk: MiniscriptKey> From<Mr<Pk>> for Descriptor<Pk> {
+    #[inline]
+    fn from(inner: Mr<Pk>) -> Self { Descriptor::Mr(inner) }
+}
+
 /// Descriptor Type of the descriptor
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum DescriptorType {
@@ -135,6 +144,8 @@ pub enum DescriptorType {
     ShWshSortedMulti,
     /// Tr Descriptor
     Tr,
+    /// Mr (Pay-to-Merkle-Root) Descriptor
+    Mr,
 }
 
 impl DescriptorType {
@@ -145,6 +156,7 @@ impl DescriptorType {
         use self::DescriptorType::*;
         match self {
             Tr => Some(WitnessVersion::V1),
+            Mr => Some(WitnessVersion::V2),
             Wpkh | ShWpkh | Wsh | ShWsh | ShWshSortedMulti | WshSortedMulti => {
                 Some(WitnessVersion::V0)
             }
@@ -263,6 +275,7 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
                 WshInner::Ms(ref _ms) => DescriptorType::Wsh,
             },
             Descriptor::Tr(ref _tr) => DescriptorType::Tr,
+            Descriptor::Mr(ref _mr) => DescriptorType::Mr,
         }
     }
 
@@ -283,6 +296,7 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.sanity_check(),
             Descriptor::Sh(ref sh) => sh.sanity_check(),
             Descriptor::Tr(ref tr) => tr.sanity_check(),
+            Descriptor::Mr(ref mr) => mr.sanity_check(),
         }
     }
 
@@ -332,8 +346,25 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.max_weight_to_satisfy()?,
             Descriptor::Sh(ref sh) => sh.max_weight_to_satisfy()?,
             Descriptor::Tr(ref tr) => tr.max_weight_to_satisfy()?,
+            Descriptor::Mr(ref mr) => mr.max_weight_to_satisfy()?,
         };
         Ok(weight)
+    }
+
+    /// Like [`Descriptor::max_weight_to_satisfy`], assuming that every SHRINCS signature in a
+    /// P2MR descriptor, including its optional sighash type byte, is at most `shrincs_sig_size`
+    /// bytes. Only P2MR descriptors are affected.
+    ///
+    /// # Errors
+    /// When the descriptor is impossible to safisfy (ex: sh(OP_FALSE)).
+    pub fn max_weight_to_satisfy_with_shrincs_sig_size(
+        &self,
+        shrincs_sig_size: usize,
+    ) -> Result<Weight, Error> {
+        match *self {
+            Descriptor::Mr(ref mr) => mr.max_weight_to_satisfy_with_shrincs_sig_size(shrincs_sig_size),
+            _ => self.max_weight_to_satisfy(),
+        }
     }
 
     /// Computes an upper bound on the weight of a satisfying witness to the
@@ -358,6 +389,7 @@ impl<Pk: MiniscriptKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.max_satisfaction_weight()?,
             Descriptor::Sh(ref sh) => sh.max_satisfaction_weight()?,
             Descriptor::Tr(ref tr) => tr.max_satisfaction_weight()?,
+            Descriptor::Mr(ref mr) => mr.max_weight_to_satisfy()?.to_wu() as usize + 4,
         };
         Ok(weight)
     }
@@ -378,6 +410,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => Ok(wsh.address(network)),
             Descriptor::Sh(ref sh) => Ok(sh.address(network)),
             Descriptor::Tr(ref tr) => Ok(tr.address(network)),
+            Descriptor::Mr(ref mr) => Ok(mr.address(network)),
         }
     }
 
@@ -390,6 +423,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.script_pubkey(),
             Descriptor::Sh(ref sh) => sh.script_pubkey(),
             Descriptor::Tr(ref tr) => tr.script_pubkey(),
+            Descriptor::Mr(ref mr) => mr.script_pubkey(),
         }
     }
 
@@ -408,6 +442,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Descriptor<Pk> {
             Descriptor::Wsh(_) => ScriptBuf::new(),
             Descriptor::Sh(ref sh) => sh.unsigned_script_sig(),
             Descriptor::Tr(_) => ScriptBuf::new(),
+            Descriptor::Mr(_) => ScriptBuf::new(),
         }
     }
 
@@ -424,7 +459,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Descriptor<Pk> {
             Descriptor::Wpkh(ref wpkh) => Ok(wpkh.script_pubkey()),
             Descriptor::Wsh(ref wsh) => Ok(wsh.inner_script()),
             Descriptor::Sh(ref sh) => Ok(sh.inner_script()),
-            Descriptor::Tr(_) => Err(Error::TrNoScriptCode),
+            Descriptor::Tr(_) | Descriptor::Mr(_) => Err(Error::TrNoScriptCode),
         }
     }
 
@@ -442,7 +477,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Descriptor<Pk> {
             Descriptor::Wpkh(ref wpkh) => Ok(wpkh.ecdsa_sighash_script_code()),
             Descriptor::Wsh(ref wsh) => Ok(wsh.ecdsa_sighash_script_code()),
             Descriptor::Sh(ref sh) => Ok(sh.ecdsa_sighash_script_code()),
-            Descriptor::Tr(_) => Err(Error::TrNoScriptCode),
+            Descriptor::Tr(_) | Descriptor::Mr(_) => Err(Error::TrNoScriptCode),
         }
     }
 
@@ -460,6 +495,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.get_satisfaction(satisfier),
             Descriptor::Sh(ref sh) => sh.get_satisfaction(satisfier),
             Descriptor::Tr(ref tr) => tr.get_satisfaction(&satisfier),
+            Descriptor::Mr(ref mr) => mr.get_satisfaction(&satisfier),
         }
     }
 
@@ -477,6 +513,7 @@ impl<Pk: MiniscriptKey + ToPublicKey> Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.get_satisfaction_mall(satisfier),
             Descriptor::Sh(ref sh) => sh.get_satisfaction_mall(satisfier),
             Descriptor::Tr(ref tr) => tr.get_satisfaction_mall(&satisfier),
+            Descriptor::Mr(ref mr) => mr.get_satisfaction(&satisfier),
         }
     }
 
@@ -509,6 +546,13 @@ impl Descriptor<DefiniteDescriptorKey> {
             Descriptor::Wsh(ref wsh) => wsh.plan_satisfaction(provider),
             Descriptor::Sh(ref sh) => sh.plan_satisfaction(provider),
             Descriptor::Tr(ref tr) => tr.plan_satisfaction(provider),
+            // Plans do not know the signature schemes of P2MR.
+            Descriptor::Mr(_) => satisfy::Satisfaction {
+                stack: satisfy::Witness::Impossible,
+                has_sig: false,
+                relative_timelock: None,
+                absolute_timelock: None,
+            },
         };
 
         if let satisfy::Witness::Stack(stack) = satisfaction.stack {
@@ -537,6 +581,13 @@ impl Descriptor<DefiniteDescriptorKey> {
             Descriptor::Wsh(ref wsh) => wsh.plan_satisfaction_mall(provider),
             Descriptor::Sh(ref sh) => sh.plan_satisfaction_mall(provider),
             Descriptor::Tr(ref tr) => tr.plan_satisfaction_mall(provider),
+            // Plans do not know the signature schemes of P2MR.
+            Descriptor::Mr(_) => satisfy::Satisfaction {
+                stack: satisfy::Witness::Impossible,
+                has_sig: false,
+                relative_timelock: None,
+                absolute_timelock: None,
+            },
         };
 
         if let satisfy::Witness::Stack(stack) = satisfaction.stack {
@@ -572,6 +623,7 @@ where
             Descriptor::Sh(ref sh) => Descriptor::Sh(sh.translate_pk(t)?),
             Descriptor::Wsh(ref wsh) => Descriptor::Wsh(wsh.translate_pk(t)?),
             Descriptor::Tr(ref tr) => Descriptor::Tr(tr.translate_pk(t)?),
+            Descriptor::Mr(ref mr) => Descriptor::Mr(mr.translate_pk(t)?),
         };
         Ok(desc)
     }
@@ -586,6 +638,7 @@ impl<Pk: MiniscriptKey> ForEachKey<Pk> for Descriptor<Pk> {
             Descriptor::Wsh(ref wsh) => wsh.for_each_key(pred),
             Descriptor::Sh(ref sh) => sh.for_each_key(pred),
             Descriptor::Tr(ref tr) => tr.for_each_key(pred),
+            Descriptor::Mr(ref mr) => mr.for_each_key(pred),
         }
     }
 }
@@ -929,6 +982,7 @@ impl<Pk: FromStrKey> crate::expression::FromTree for Descriptor<Pk> {
             ("sh", 1) => Descriptor::Sh(Sh::from_tree(top)?),
             ("wsh", 1) => Descriptor::Wsh(Wsh::from_tree(top)?),
             ("tr", _) => Descriptor::Tr(Tr::from_tree(top)?),
+            ("mr", _) => Descriptor::Mr(Mr::from_tree(top)?),
             _ => Descriptor::Bare(Bare::from_tree(top)?),
         })
     }
@@ -942,6 +996,8 @@ impl<Pk: FromStrKey> FromStr for Descriptor<Pk> {
         // match "tr(" to handle more extensibly
         let desc = if s.starts_with("tr(") {
             Ok(Descriptor::Tr(Tr::from_str(s)?))
+        } else if s.starts_with("mr(") {
+            Ok(Descriptor::Mr(Mr::from_str(s)?))
         } else {
             let desc_str = verify_checksum(s)?;
             let top = expression::Tree::from_str(desc_str)?;
@@ -961,6 +1017,7 @@ impl<Pk: MiniscriptKey> fmt::Debug for Descriptor<Pk> {
             Descriptor::Sh(ref sub) => fmt::Debug::fmt(sub, f),
             Descriptor::Wsh(ref sub) => fmt::Debug::fmt(sub, f),
             Descriptor::Tr(ref tr) => fmt::Debug::fmt(tr, f),
+            Descriptor::Mr(ref mr) => fmt::Debug::fmt(mr, f),
         }
     }
 }
@@ -974,6 +1031,7 @@ impl<Pk: MiniscriptKey> fmt::Display for Descriptor<Pk> {
             Descriptor::Sh(ref sub) => fmt::Display::fmt(sub, f),
             Descriptor::Wsh(ref sub) => fmt::Display::fmt(sub, f),
             Descriptor::Tr(ref tr) => fmt::Display::fmt(tr, f),
+            Descriptor::Mr(ref mr) => fmt::Display::fmt(mr, f),
         }
     }
 }

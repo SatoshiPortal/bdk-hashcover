@@ -667,11 +667,7 @@ impl DescriptorPublicKey {
                             .ok()
                             .ok_or(ConversionError::HardenedChild)?,
                     ),
-                    Wildcard::Hardened => xpub.derivation_path.into_child(
-                        bip32::ChildNumber::from_hardened_idx(index)
-                            .ok()
-                            .ok_or(ConversionError::HardenedChild)?,
-                    ),
+                    Wildcard::Hardened => return Err(ConversionError::HardenedChild),
                 };
                 DescriptorPublicKey::XPub(DescriptorXKey {
                     origin: xpub.origin,
@@ -683,8 +679,7 @@ impl DescriptorPublicKey {
             DescriptorPublicKey::MultiXPub(_) => return Err(ConversionError::MultiKey),
         };
 
-        Ok(DefiniteDescriptorKey::new(definite)
-            .expect("The key should not contain any wildcards at this point"))
+        DefiniteDescriptorKey::new(definite).ok_or(ConversionError::HardenedChild)
     }
 
     /// Whether or not this key has multiple derivation paths.
