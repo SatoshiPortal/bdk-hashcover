@@ -53,6 +53,9 @@ mr({multi_mr(2,79be...,shrincs(8f2a...)),pk_mr(shrincs(9a1b...))})   2-of-2 ECC+
 * **Leaves**: `pk_mr(KEY)` and `multi_mr(k,KEY_1,...,KEY_n)`; `multi_mr` may mix x-only ECC and
   SHRINCS keys. Every leaf uses version `0xc0` and cannot pair a 48-byte key with `OP_CHECKSIG*` or
   a 32-byte key with `OP_CHECKSHRINCS*`.
+* **Miniscript support**: a P2MR leaf can only be one of these two forms. Other miniscript, such as
+  timelocks (`older`, `after`), hash locks and `and`/`or` combinations, is not supported inside
+  `mr()`. Every other descriptor type works as in rust-miniscript 12.3.8.
 * **Keys and signing**: ECC keys may be x-only keys or extended public keys with an optional
   origin, a non-hardened wildcard `/*` or a multipath step `<0;1>/*`; SHRINCS keys are concrete. A
   `Satisfier` supplies signatures via `lookup_mr_sig`, and `max_weight_to_satisfy_with_shrincs_sig_size`
