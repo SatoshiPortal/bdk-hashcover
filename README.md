@@ -28,6 +28,8 @@ cargo test --workspace
 
 `tests/p2mr_vectors.rs` and `crates/shrincs/tests/node_vectors.rs` check addresses, signature hashes and signatures against the Hashcover node's test vectors. `tests/p2mr.rs` spends both paths through a PSBT. See `tests/data/README.md` for where the vectors come from.
 
+`tests/bip360_vectors.rs` checks P2MR spends against BIP 360's test vectors (see `tests/data/bip360/README.md`). `tests/p2mr_regtest.rs` (a Hashcover regtest node) and `tests/p2mr_electrum.rs` (SHRINCSnet over Electrum) are ignored by default; their file headers say how to run them.
+
 ## Credits
 
 - **BDK:** `bdk_wallet`, and everything in this repository not listed below, by the Bitcoin Dev Kit contributors (`https://github.com/bitcoindevkit/bdk_wallet`).
@@ -36,8 +38,9 @@ cargo test --workspace
 - **SHRINCS:** specified by conduition, Ethan Heilman, Mikhail Kudinov, Oleksandr Kurbatov, Jonas Nick and remix7531 (draft BIP, `https://github.com/SHRINCS`).
 - **`OP_CHECKSHRINCS`:** specified by Brandon Black (`https://github.com/bitcoin-hashcover/bips`, branch `p2mr-checkshrincs`).
 - **Test vectors:** from the Hashcover node (`https://github.com/bitcoin-hashcover/bitcoin`, commit `81b42da2ec52a6f0a7514cc5867e3a6d68ec232b`), a fork of Bitcoin Core. Portland.HODL contributed its SHRINCS verification and the SHRINCS vectors.
+- **BIP 360 test vectors:** by the authors of BIP 360 (`https://github.com/bitcoin/bips`, commit `c1adae92e056679a24d0849d46a9909e5f3cbf93`, folder `bip-0360/ref-impl/common/tests/data/`).
 - **rust-miniscript, rust-bitcoin and rust-secp256k1:** by their contributors.
 
 ## Licence
 
-MIT or Apache-2.0, at your option, as BDK (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`). The test vectors come from the Hashcover node, under its MIT licence.
+MIT or Apache-2.0, at your option, as BDK (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`). The Hashcover node's vectors are under its MIT licence; the BIP 360 vectors are under the 3-clause BSD licence (text in `tests/data/bip360/README.md`).
