@@ -20,7 +20,8 @@ use super::{MrKey, MrLeaf, ShrincsPk, split_sig_and_sighash};
 /// This scan parses witness encodings without verifying signatures, so it trusts the
 /// transactions the wallet was given. It can miss signatures when a previous output is missing,
 /// its address is undiscovered, or a spend was never published, so `None` does not show that a
-/// counter is unused. Never rely on this scan alone to resume stateful signing.
+/// counter is unused. Use it only as a warning that another signer may be active. Never use it
+/// to grant, resume or lower a counter.
 pub fn highest_used_counter(wallet: &Wallet, key: &PublicKey, structure: Structure) -> Option<u64> {
     let target = MrLeaf::single(MrKey::Shrincs(ShrincsPk::from_bytes(key.to_bytes()))).encode();
     wallet
