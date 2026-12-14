@@ -485,6 +485,8 @@ pub enum VerifyError {
     Sighash(SighashError),
     /// The spent output is not a P2MR output.
     NotP2mr,
+    /// The input has a non-empty `scriptSig`, which BIP 141 forbids for native witness spends.
+    NonEmptyScriptSig,
     /// The input is not finalized.
     NotFinalized,
     /// The witness has fewer than two elements.
@@ -530,6 +532,9 @@ impl fmt::Display for VerifyError {
         match self {
             Self::Sighash(e) => write!(f, "{e}"),
             Self::NotP2mr => f.write_str("the spent output is not a P2MR output"),
+            Self::NonEmptyScriptSig => {
+                f.write_str("native witness spend must have an empty scriptSig")
+            }
             Self::NotFinalized => f.write_str("the input is not finalized"),
             Self::WitnessTooShort => f.write_str("the witness has fewer than two elements"),
             Self::AnnexUnsupported => f.write_str("witnesses with an annex are not supported"),
@@ -611,6 +616,9 @@ pub fn verify_p2mr_input(
         .ok_or(SighashError::MissingPrevout(input_index))?;
     if !is_p2mr(&prevout.script_pubkey) {
         return Err(VerifyError::NotP2mr);
+    }
+    if !txin.script_sig.is_empty() {
+        return Err(VerifyError::NonEmptyScriptSig);
     }
 
     let items: Vec<&[u8]> = txin.witness.iter().collect();
@@ -712,18 +720,23 @@ pub fn verify_finalized_psbt_input(
     input_index: usize,
 ) -> Result<P2mrSpend, VerifyError> {
     let prevouts = psbt_prevouts(psbt)?;
-    let witness = psbt
+    let input = psbt
         .inputs
         .get(input_index)
-        .ok_or(SighashError::InputIndexOutOfRange(input_index))?
+        .ok_or(SighashError::InputIndexOutOfRange(input_index))?;
+    let witness = input
         .final_script_witness
         .clone()
         .ok_or(VerifyError::NotFinalized)?;
     let mut tx = psbt.unsigned_tx.clone();
-    tx.input
+    let txin = tx
+        .input
         .get_mut(input_index)
-        .ok_or(SighashError::InputIndexOutOfRange(input_index))?
-        .witness = witness;
+        .ok_or(SighashError::InputIndexOutOfRange(input_index))?;
+    if let Some(script_sig) = &input.final_script_sig {
+        txin.script_sig = script_sig.clone();
+    }
+    txin.witness = witness;
     verify_p2mr_input(&tx, input_index, &prevouts)
 }
 

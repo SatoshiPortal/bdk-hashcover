@@ -530,3 +530,84 @@ fn wallet_accepts_two_ecc_keys_in_one_multi_mr_leaf() {
             .is_ok()
     );
 }
+
+#[test]
+fn native_witness_requires_empty_scriptsig() {
+    let (mut wallet, ecc, _) = setup_wallet(5);
+    let mut psbt = build_payment(
+        &mut wallet,
+        FeeRate::from_sat_per_vb(5).unwrap(),
+        true,
+        None,
+    );
+    p2mr::sign_ecc(&mut psbt, &ecc, &[0; 32]).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+    assert!(p2mr::verify_finalized_psbt_input(&psbt, 0).is_ok());
+    let (mut tx, prevouts) = finalized_tx_and_prevouts(&psbt);
+    let script = ScriptBuf::from_bytes(vec![0]);
+    tx.input[0].script_sig = script.clone();
+    psbt.inputs[0].final_script_sig = Some(script);
+    let raw = p2mr::verify_p2mr_input(&tx, 0, &prevouts).is_ok();
+    let finalized = p2mr::verify_finalized_psbt_input(&psbt, 0).is_ok();
+    assert!(
+        !raw && !finalized,
+        "accepted nonempty scriptSig? raw={raw} psbt={finalized}"
+    );
+}
+
+#[test]
+fn state_file_truncation_must_fail_closed() {
+    use shrincs::FileStateStore;
+    let d = tempfile::tempdir().unwrap();
+    let mut store = FileStateStore::open(d.path()).unwrap();
+    let pk = shrincs::PublicKey::from_bytes([7; 48]);
+    let st = Structure::balanced(8).unwrap();
+    store.resume(&pk, st, 123).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(d.path().join(format!("{pk}.state")))
+        .unwrap();
+    file.set_len(7).unwrap();
+    let n = store.reserve(&pk, st);
+    assert!(
+        n.is_err() || matches!(n, Ok(None)),
+        "truncated state granted {n:?}"
+    );
+}
+
+#[test]
+fn stateful_shrincs_requires_empty_scriptsig_and_allows_empty_final_scriptsig() {
+    let fee_rate = FeeRate::from_sat_per_vb(5).unwrap();
+    let (mut ecc_wallet, ecc, _) = setup_wallet(6);
+    let mut ecc_psbt = build_payment(&mut ecc_wallet, fee_rate, true, None);
+    p2mr::sign_ecc(&mut ecc_psbt, &ecc, &[2; 32]).unwrap();
+    assert!(ecc_wallet.finalize_psbt(&mut ecc_psbt).unwrap());
+    ecc_psbt.inputs[0].final_script_sig = Some(ScriptBuf::new());
+    assert!(p2mr::verify_finalized_psbt_input(&ecc_psbt, 0).is_ok());
+
+    let (mut sh_wallet, _, shrincs_sk) = setup_wallet(7);
+    let mut store = MemoryStateStore::new();
+    store.register(&shrincs_sk.public_key()).unwrap();
+    let mut signer = ShrincsSigner::new(shrincs_sk, store);
+    let mut psbt = build_payment(&mut sh_wallet, fee_rate, false, None);
+    let signed = p2mr::sign_shrincs(&mut psbt, &mut signer).unwrap();
+    assert!(matches!(
+        signed[0].shrincs,
+        Some(SignatureKind::Stateful { .. })
+    ));
+    assert!(sh_wallet.finalize_psbt(&mut psbt).unwrap());
+    assert!(p2mr::verify_finalized_psbt_input(&psbt, 0).is_ok());
+    psbt.inputs[0].final_script_sig = Some(ScriptBuf::new());
+    assert!(p2mr::verify_finalized_psbt_input(&psbt, 0).is_ok());
+
+    let (mut tx, prevouts) = finalized_tx_and_prevouts(&psbt);
+    let script = ScriptBuf::from_bytes(vec![0]);
+    tx.input[0].script_sig = script.clone();
+    psbt.inputs[0].final_script_sig = Some(script);
+    let raw = p2mr::verify_p2mr_input(&tx, 0, &prevouts).is_ok();
+    let finalized = p2mr::verify_finalized_psbt_input(&psbt, 0).is_ok();
+    assert!(
+        !raw && !finalized,
+        "accepted nonempty scriptSig? raw={raw} psbt={finalized}"
+    );
+}
