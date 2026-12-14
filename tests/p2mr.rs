@@ -380,7 +380,68 @@ fn highest_used_counter_ignores_non_stateful_and_includes_conflicts() {
     ]);
     assert_eq!(w.tx_graph().full_txs().count(), 8);
     assert_eq!(p2mr::highest_used_counter(&w, &pk, s), Some(2));
-    assert_eq!(p2mr::highest_used_counter(&w, &opk, s), Some(3));
+    // `otx` spends `ow`'s output, not `w`'s own output.
+    assert_eq!(p2mr::highest_used_counter(&w, &opk, s), None);
+}
+
+#[test]
+fn highest_used_counter_ignores_fake_signature_spending_foreign_output() {
+    let s = Structure::unbalanced(4);
+    let ecc_sec: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x8c);
+    let sh_seed: [u8; 48] = core::array::from_fn(|i| (i as u8).wrapping_mul(17) ^ 0x0c);
+    let ecc = Keypair::from_seckey_slice(&Secp256k1::new(), &ecc_sec).unwrap();
+    let (_, pk) = shrincs::scheme::keygen(&sh_seed, s).unwrap();
+    let desc = p2mr::wallet_descriptor(&ecc.x_only_public_key().0, &pk);
+    let (mut w, _) = get_funded_wallet_single(&desc);
+
+    let foreign_outpoint =
+        OutPoint::new(bdk_wallet::bitcoin::Txid::from_byte_array([0xabu8; 32]), 0);
+    let foreign_spk = ScriptBuf::from_hex("0014c692ecf13534982a9a2834565cbd37add8027140").unwrap();
+    w.insert_txout(
+        foreign_outpoint,
+        TxOut {
+            value: Amount::from_sat(50_000),
+            script_pubkey: foreign_spk,
+        },
+    );
+
+    let last_ctr = s.capacity().unwrap() - 1;
+    let (leaf_index, leaf_height) = s.leaf_position(last_ctr).unwrap();
+    let leaf_depth = shrincs::scheme::FXMSS_HEIGHT - leaf_height;
+    let index_size = usize::from(leaf_depth.min(64)).div_ceil(8);
+    let mut fake_sig = vec![0u8; s.signature_size(Some(last_ctr))];
+    fake_sig[0] = leaf_height;
+    fake_sig[1 + 16..1 + 16 + index_size]
+        .copy_from_slice(&leaf_index.to_be_bytes()[8 - index_size..]);
+    assert_eq!(
+        shrincs::counter_of(s, shrincs::scheme::signature_kind(&fake_sig).unwrap()),
+        Some(last_ctr)
+    );
+
+    let leaf_script =
+        p2mr::MrLeaf::single(MrKey::Shrincs(p2mr::ShrincsPk::from_bytes(pk.to_bytes()))).encode();
+    let pay_tx = Transaction {
+        version: transaction::Version::TWO,
+        lock_time: absolute::LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: foreign_outpoint,
+            witness: Witness::from_slice(&[
+                fake_sig,
+                leaf_script.into_bytes(),
+                vec![p2mr::P2MR_CONTROL_BYTE],
+            ]),
+            ..Default::default()
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat(30_000),
+            script_pubkey: w.peek_address(KeychainKind::External, 0).script_pubkey(),
+        }],
+    };
+    w.apply_unconfirmed_txs([(pay_tx, 10)]);
+
+    assert!(w.tx_graph().get_txout(foreign_outpoint).is_some());
+    assert!(w.spk_index().txout(foreign_outpoint).is_none());
+    assert_eq!(p2mr::highest_used_counter(&w, &pk, s), None);
 }
 
 #[test]
