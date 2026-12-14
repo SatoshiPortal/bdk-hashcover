@@ -11,15 +11,16 @@
 //! * [`StateStore::reserve`] must make the consumption of the returned counter durable _before_ it
 //!   returns ("store, then sign"), and must never return the same counter twice for a key.
 //! * A key has state only if it was [registered](StateStore::register) when it was generated, or
-//!   [resumed](StateStore::resume) at a counter above every counter it has used. A key the store
-//!   does not know, for example one restored from a seed backup, has no state and must sign
-//!   statelessly.
-//! * State is never rolled back: [`StateStore::resume`] only raises a counter.
-//! * A copy of the state, for example in a wallet backup, is safe only if each counter is written
-//!   to the copy, and the write confirmed, before a signature uses it. A key restored from such a
-//!   copy is resumed above both the copy's counter and the highest counter in its own published
-//!   signatures ([`highest_used_counter`](crate::p2mr::highest_used_counter)).
-//! * Two devices must never sign with the same key from copies of the same state at the same time.
+//!   [resumed](StateStore::resume) from the live counter that every signer of the key allocates
+//!   from. A key the store does not know, for example one restored from a seed backup, has no
+//!   state and must sign statelessly.
+//! * State is never rolled back: [`StateStore::resume`] only raises a counter, and an
+//!   [exhausted](StateStore::mark_exhausted) key stays exhausted.
+//! * Never resume from a copy of the state, such as a backup, a snapshot or another device's
+//!   file, nor from the counters seen on chain: none of them shows which counters were used by
+//!   signatures that were never published.
+//! * Two devices must never sign with the same key unless they allocate from the same live
+//!   counter.
 //!
 //! [`MemoryStateStore`] is for tests and for keys which live no longer than the process.
 //! [`FileStateStore`] persists counters on a filesystem, which is only as rollback-resistant as
@@ -106,6 +107,9 @@ pub trait StateStore {
     /// making it durable.
     ///
     /// This is the only way to give state to a key that is not new.
+    ///
+    /// Give `next` only from the live counter that every signer of this key allocates from. Never
+    /// from a backup, a snapshot, another device's file or the chain.
     fn resume(
         &mut self,
         key: &PublicKey,
@@ -229,10 +233,14 @@ pub use file::{FileStateStore, FileStateStoreError};
 
 #[cfg(feature = "std")]
 mod file {
+    use core::fmt::Write as _;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
     use std::string::String;
+    use std::vec::Vec;
+
+    use bitcoin::hashes::{Hash as _, sha256};
 
     use super::*;
 
@@ -245,8 +253,9 @@ mod file {
         ///
         /// If a previous process crashed while reserving a counter, the lock file is left behind
         /// on purpose: whether the counter was consumed is unknown. Removing the lock file by hand
-        /// is only safe after [marking the key exhausted](StateStore::mark_exhausted) or after
-        /// making sure no signature was released.
+        /// is only safe after [marking the key exhausted](StateStore::mark_exhausted) (which takes
+        /// no lock and writes a permanent marker that survives any late writer) or after making sure
+        /// no signature was released.
         Locked(PathBuf),
         /// The state file does not have the expected content.
         Corrupt(PathBuf),
@@ -327,30 +336,34 @@ mod file {
         }
 
         fn read(&self, key: &PublicKey) -> Result<Option<KeyState>, FileStateStoreError> {
+            if self.path(key, "exhausted").try_exists()? {
+                return Ok(Some(KeyState::Exhausted));
+            }
             let path = self.path(key, "state");
-            let mut content = String::new();
+            let mut bytes = Vec::new();
             match File::open(&path) {
-                Ok(mut file) => file.read_to_string(&mut content)?,
+                Ok(mut file) => {
+                    file.read_to_end(&mut bytes)?;
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
-            let state = match content.trim_end() {
-                "exhausted" => Some(KeyState::Exhausted),
-                other => other
-                    .strip_prefix("next=")
-                    .and_then(|n| n.parse::<u64>().ok())
-                    .map(KeyState::Next),
+            let Ok(content) = core::str::from_utf8(&bytes) else {
+                return Err(FileStateStoreError::Corrupt(path));
             };
-            state.map(Some).ok_or(FileStateStoreError::Corrupt(path))
+            parse_record(key, content)
+                .map(Some)
+                .ok_or(FileStateStoreError::Corrupt(path))
         }
 
-        fn write(&self, key: &PublicKey, state: KeyState) -> Result<(), FileStateStoreError> {
+        pub(super) fn write(
+            &self,
+            key: &PublicKey,
+            state: KeyState,
+        ) -> Result<(), FileStateStoreError> {
             let tmp = self.path(key, "tmp");
             let path = self.path(key, "state");
-            let content = match state {
-                KeyState::Next(n) => format!("next={n}\n"),
-                KeyState::Exhausted => String::from("exhausted\n"),
-            };
+            let content = format_record(key, state);
             let mut file = File::create(&tmp)?;
             file.write_all(content.as_bytes())?;
             file.sync_all()?;
@@ -400,8 +413,15 @@ mod file {
         }
 
         fn mark_exhausted(&mut self, key: &PublicKey) -> Result<(), Self::Error> {
-            // Deliberately ignores the lock: exhausting a key is always safe.
-            self.write(key, KeyState::Exhausted)
+            // Deliberately ignores the lock: exhausting a key is always safe, and the marker
+            // cannot be overwritten by a late writer.
+            let marker = self.path(key, "exhausted");
+            let mut file = File::create(&marker)?;
+            file.write_all(b"exhausted\n")?;
+            file.sync_all()?;
+            drop(file);
+            File::open(&self.dir)?.sync_all()?;
+            Ok(())
         }
 
         fn resume(
@@ -422,6 +442,63 @@ mod file {
             }
             Ok(next_state)
         }
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let mut hex = String::with_capacity(64);
+        for byte in sha256::Hash::hash(bytes).to_byte_array() {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    fn format_record(key: &PublicKey, state: KeyState) -> String {
+        let key_hex = sha256_hex(key.as_bytes());
+        let mut body = match state {
+            KeyState::Next(n) => format!("shrincs-state 1\nkey {key_hex}\nstate next {n}\n"),
+            KeyState::Exhausted => format!("shrincs-state 1\nkey {key_hex}\nstate exhausted\n"),
+        };
+        let check_hex = sha256_hex(body.as_bytes());
+        let _ = writeln!(body, "check {check_hex}");
+        body
+    }
+
+    fn parse_decimal(s: &str) -> Option<u64> {
+        if s == "0" {
+            return Some(0);
+        }
+        let bytes = s.as_bytes();
+        if !matches!(bytes.first(), Some(b'1'..=b'9')) || !bytes[1..].iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        s.parse().ok()
+    }
+
+    fn parse_record(key: &PublicKey, content: &str) -> Option<KeyState> {
+        if content == "exhausted\n" {
+            return Some(KeyState::Exhausted);
+        }
+        if let Some(n) = content
+            .strip_prefix("next=")
+            .and_then(|s| s.strip_suffix('\n'))
+        {
+            return parse_decimal(n).map(KeyState::Next);
+        }
+        let mut lines = content.split('\n');
+        let _header = lines.next()?;
+        let _key_line = lines.next()?;
+        let state_line = lines.next()?;
+        let _check_line = lines.next()?;
+        let end = lines.next()?;
+        if !end.is_empty() || lines.next().is_some() {
+            return None;
+        }
+        let state = match state_line {
+            "state exhausted" => KeyState::Exhausted,
+            other => KeyState::Next(parse_decimal(other.strip_prefix("state next ")?)?),
+        };
+        (content == format_record(key, state)).then_some(state)
     }
 }
 
@@ -628,5 +705,185 @@ mod test {
         ));
         std::fs::remove_file(&lock).unwrap();
         assert_eq!(store.state(&key(20)).unwrap(), Some(KeyState::Next(4)));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn new_format_record_truncation_is_corrupt_and_full_record_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+        let b8 = Structure::balanced(8).unwrap();
+        for (tag, st, next, exp) in [
+            (30, b8, 123, KeyState::Next(123)),
+            (31, Structure::unbalanced(0), 0, KeyState::Exhausted),
+        ] {
+            let k = key(tag);
+            store.resume(&k, st, next).unwrap();
+            let path = dir.path().join(format!("{k}.state"));
+            let full = std::fs::read(&path).unwrap();
+            assert!(full.starts_with(b"shrincs-state 1\n"));
+            for len in 0..full.len() {
+                std::fs::write(&path, &full[..len]).unwrap();
+                assert!(matches!(
+                    store.state(&k),
+                    Err(FileStateStoreError::Corrupt(_))
+                ));
+            }
+            std::fs::write(&path, &full).unwrap();
+            assert_eq!(store.state(&k).unwrap(), Some(exp));
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn new_format_record_rejects_modified_counter_or_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+        let k = key(32);
+        store
+            .resume(&k, Structure::balanced(8).unwrap(), 123)
+            .unwrap();
+        let path = dir.path().join(format!("{k}.state"));
+        let full = std::fs::read_to_string(&path).unwrap();
+        for bad_n in ["223", "133", "124"] {
+            let mod_n = full.replace("\nstate next 123\n", &format!("\nstate next {bad_n}\n"));
+            std::fs::write(&path, mod_n).unwrap();
+            assert!(matches!(
+                store.state(&k),
+                Err(FileStateStoreError::Corrupt(_))
+            ));
+        }
+        let check_pos = full.rfind("check ").unwrap() + "check ".len();
+        assert_eq!(full.len() - 1 - check_pos, 64);
+        for i in check_pos..check_pos + 64 {
+            let mut bytes = full.as_bytes().to_vec();
+            bytes[i] = if bytes[i] == b'0' { b'1' } else { b'0' };
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(matches!(
+                store.state(&k),
+                Err(FileStateStoreError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn new_format_record_rejects_key_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+        store
+            .resume(&key(33), Structure::balanced(8).unwrap(), 42)
+            .unwrap();
+        let bytes = std::fs::read(dir.path().join(format!("{}.state", key(33)))).unwrap();
+        std::fs::write(dir.path().join(format!("{}.state", key(34))), bytes).unwrap();
+        assert!(matches!(
+            store.state(&key(34)),
+            Err(FileStateStoreError::Corrupt(_))
+        ));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn legacy_record_reads_and_upgrades_on_reserve() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+        let k = key(35);
+        let path = dir.path().join(format!("{k}.state"));
+        std::fs::write(&path, b"next=123\n").unwrap();
+        assert_eq!(store.state(&k).unwrap(), Some(KeyState::Next(123)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"next=123\n");
+        assert_eq!(
+            store.reserve(&k, Structure::balanced(8).unwrap()).unwrap(),
+            Some(123)
+        );
+        let upgraded = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            upgraded.starts_with("shrincs-state 1\n") && upgraded.contains("\nstate next 124\n")
+        );
+        assert_eq!(store.state(&k).unwrap(), Some(KeyState::Next(124)));
+        let ex_path = dir.path().join(format!("{}.state", key(36)));
+        std::fs::write(&ex_path, b"exhausted\n").unwrap();
+        assert_eq!(store.state(&key(36)).unwrap(), Some(KeyState::Exhausted));
+        assert_eq!(std::fs::read(&ex_path).unwrap(), b"exhausted\n");
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn malformed_legacy_records_are_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStateStore::open(dir.path()).unwrap();
+        let k = key(37);
+        let path = dir.path().join(format!("{k}.state"));
+        for bad in [
+            b"next=123".as_slice(),
+            b"next=0123\n",
+            b" next=123\n",
+            b"next=123\n\n",
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(matches!(
+                store.state(&k),
+                Err(FileStateStoreError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn exhausted_marker_defeats_late_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store1 = FileStateStore::open(dir.path()).unwrap();
+        let mut store2 = FileStateStore::open(dir.path()).unwrap();
+        let k = key(38);
+        let structure = Structure::balanced(8).unwrap();
+        store1.write(&k, KeyState::Next(5)).unwrap();
+        store2.mark_exhausted(&k).unwrap();
+        store1.write(&k, KeyState::Next(6)).unwrap();
+        assert_eq!(store1.state(&k).unwrap(), Some(KeyState::Exhausted));
+        assert_eq!(store1.reserve(&k, structure).unwrap(), None);
+        let mut store3 = FileStateStore::open(dir.path()).unwrap();
+        assert_eq!(store3.state(&k).unwrap(), Some(KeyState::Exhausted));
+        assert_eq!(store3.reserve(&k, structure).unwrap(), None);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn mark_exhausted_succeeds_while_locked_and_blocks_future_reserves() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+        let k = key(39);
+        store.register(&k).unwrap();
+        let lock = dir.path().join(format!("{k}.lock"));
+        std::fs::write(&lock, b"").unwrap();
+        store.mark_exhausted(&k).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(format!("{k}.exhausted"))).unwrap(),
+            b"exhausted\n"
+        );
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(
+            store.reserve(&k, Structure::balanced(8).unwrap()).unwrap(),
+            None
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn exhausted_key_rejects_resume_and_register() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore::open(dir.path()).unwrap();
+        let structure = Structure::balanced(8).unwrap();
+        for (tag, register_first) in [(40, false), (41, true)] {
+            let k = key(tag);
+            if register_first {
+                store.register(&k).unwrap();
+            }
+            store.mark_exhausted(&k).unwrap();
+            assert_eq!(store.resume(&k, structure, 1).unwrap(), KeyState::Exhausted);
+            assert!(matches!(
+                store.register(&k),
+                Err(FileStateStoreError::AlreadyRegistered)
+            ));
+        }
     }
 }
