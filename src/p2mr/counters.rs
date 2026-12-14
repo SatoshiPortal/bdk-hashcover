@@ -8,15 +8,19 @@ use crate::shrincs::{PublicKey, Structure, counter_of};
 
 use super::{MrKey, MrLeaf, ShrincsPk, split_sig_and_sighash};
 
-/// Returns the highest stateful SHRINCS counter used by `key` across all transactions in
-/// `wallet` (canonical or not), or `None` if none is present.
+/// Returns the highest stateful SHRINCS counter observed for `key` on a spend of a known wallet
+/// output, or `None` if no matching input was found.
 ///
-/// Scans every transaction in [`Wallet::tx_graph`](Wallet::tx_graph) (including replaced or
-/// conflicting ones) for inputs that spend one of this wallet's own indexed outputs and whose
-/// witness spends the `pk_mr(shrincs(key))` leaf built by
-/// [`wallet_descriptor`](super::wallet_descriptor). Because only inputs spending this wallet's own
-/// outputs are counted, a payment from someone else can never raise the result. Stateless
-/// signatures, ECC spends, and other keys' spends are ignored.
+/// Scans every transaction in [`Wallet::tx_graph`], including replaced or conflicting ones.
+/// Each input must reference a known output whose script belongs to the wallet and carry a
+/// witness matching the `pk_mr(shrincs(key))` leaf built by
+/// [`wallet_descriptor`](super::wallet_descriptor). Stateless signatures, ECC spends, and
+/// other keys' spends are ignored.
+///
+/// This scan parses witness encodings without verifying signatures, so it trusts the
+/// transactions the wallet was given. It can miss signatures when a previous output is missing,
+/// its address is undiscovered, or a spend was never published, so `None` does not show that a
+/// counter is unused. Never rely on this scan alone to resume stateful signing.
 pub fn highest_used_counter(wallet: &Wallet, key: &PublicKey, structure: Structure) -> Option<u64> {
     let target = MrLeaf::single(MrKey::Shrincs(ShrincsPk::from_bytes(key.to_bytes()))).encode();
     wallet
@@ -27,7 +31,14 @@ pub fn highest_used_counter(wallet: &Wallet, key: &PublicKey, structure: Structu
                 .tx
                 .input
                 .iter()
-                .filter(|txin| wallet.spk_index().txout(txin.previous_output).is_some())
+                // An address can enter the lookahead after its output was first seen.
+                // Check the current script set even if the outpoint was never indexed.
+                .filter(|txin| {
+                    wallet
+                        .tx_graph()
+                        .get_txout(txin.previous_output)
+                        .is_some_and(|prevout| wallet.is_mine(prevout.script_pubkey.clone()))
+                })
                 .filter_map(|txin| input_counter(&txin.witness, target.as_script(), structure))
                 .max()
         })
