@@ -12,9 +12,11 @@ use super::{MrKey, MrLeaf, ShrincsPk, split_sig_and_sighash};
 /// `wallet` (canonical or not), or `None` if none is present.
 ///
 /// Scans every transaction in [`Wallet::tx_graph`](Wallet::tx_graph) (including replaced or
-/// conflicting ones) for inputs whose witness spends the `pk_mr(shrincs(key))` leaf built by
-/// [`wallet_descriptor`](super::wallet_descriptor). Stateless signatures, ECC spends, and other
-/// keys' spends are ignored.
+/// conflicting ones) for inputs that spend one of this wallet's own indexed outputs and whose
+/// witness spends the `pk_mr(shrincs(key))` leaf built by
+/// [`wallet_descriptor`](super::wallet_descriptor). Because only inputs spending this wallet's own
+/// outputs are counted, a payment from someone else can never raise the result. Stateless
+/// signatures, ECC spends, and other keys' spends are ignored.
 pub fn highest_used_counter(wallet: &Wallet, key: &PublicKey, structure: Structure) -> Option<u64> {
     let target = MrLeaf::single(MrKey::Shrincs(ShrincsPk::from_bytes(key.to_bytes()))).encode();
     wallet
@@ -25,6 +27,7 @@ pub fn highest_used_counter(wallet: &Wallet, key: &PublicKey, structure: Structu
                 .tx
                 .input
                 .iter()
+                .filter(|txin| wallet.spk_index().txout(txin.previous_output).is_some())
                 .filter_map(|txin| input_counter(&txin.witness, target.as_script(), structure))
                 .max()
         })
