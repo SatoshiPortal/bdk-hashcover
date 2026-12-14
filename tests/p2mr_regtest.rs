@@ -286,8 +286,6 @@ fn hashcover_wallet_on_a_real_node() {
     );
 
     drop(signer);
-    let state_path = state_dir.path().join(format!("{shrincs_pk}.state"));
-    assert_eq!(std::fs::read_to_string(&state_path).unwrap(), "next=1\n");
     let store2 = FileStateStore::open(state_dir.path()).unwrap();
     assert_eq!(store2.state(&shrincs_pk).unwrap(), Some(KeyState::Next(1)));
     let mut signer2 = ShrincsSigner::new(shrincs_sk.clone(), store2);
@@ -368,7 +366,7 @@ fn hashcover_wallet_on_a_real_node() {
     assert_eq!(reloaded.balance(), live_balance);
     assert_eq!(sorted_txs(&reloaded), live_txs);
 
-    // 8. Restore from the descriptor, resume above backup and on-chain counters, and spend.
+    // 8. Restore the wallet from its descriptor and reconnect to the live signing store.
     let structure = shrincs_sk.structure();
     let r_dir = tempfile::tempdir().unwrap();
     let mut r_db = Connection::open(r_dir.path().join("restored.sqlite")).unwrap();
@@ -383,14 +381,11 @@ fn hashcover_wallet_on_a_real_node() {
     let st = signer2.store().unwrap().state(&shrincs_pk).unwrap();
     assert_eq!(st, Some(KeyState::Next(2)));
 
-    let r_sdir = tempfile::tempdir().unwrap();
-    let mut r_store = FileStateStore::open(r_sdir.path()).unwrap();
-    let next = 2.max(on_chain + 1);
-    assert_eq!(
-        r_store.resume(&shrincs_pk, structure, next).unwrap(),
-        KeyState::Next(2)
-    );
-
+    // The second signature was never broadcast. The chain cannot tell us which
+    // counter is safe to use. Reopen the original store after the signer stops.
+    drop(signer2);
+    let r_store = FileStateStore::open(state_dir.path()).unwrap();
+    assert_eq!(r_store.state(&shrincs_pk).unwrap(), Some(KeyState::Next(2)));
     let mut r_signer = ShrincsSigner::new(shrincs_sk, r_store);
     let r_sz = Some(r_signer.max_next_signature_size(1).unwrap());
     let mut r_psbt = build_spend_psbt(&mut restored, &node_addr, fee_rate, false, r_sz);

@@ -475,15 +475,6 @@ mod file {
     }
 
     fn parse_record(key: &PublicKey, content: &str) -> Option<KeyState> {
-        if content == "exhausted\n" {
-            return Some(KeyState::Exhausted);
-        }
-        if let Some(n) = content
-            .strip_prefix("next=")
-            .and_then(|s| s.strip_suffix('\n'))
-        {
-            return parse_decimal(n).map(KeyState::Next);
-        }
         let mut lines = content.split('\n');
         let _header = lines.next()?;
         let _key_line = lines.next()?;
@@ -590,16 +581,14 @@ mod test {
         std::fs::remove_file(&lock).unwrap();
         assert_eq!(store.reserve(&key(9), structure).unwrap(), Some(3));
 
-        // A corrupt state file is an error, never a reset.
-        std::fs::write(
-            dir.path().join(format!("{}.state", key(9))),
-            b"next=banana\n",
-        )
-        .unwrap();
-        assert!(matches!(
-            store.reserve(&key(9), structure),
-            Err(FileStateStoreError::Corrupt(_))
-        ));
+        // A corrupt or unversioned state file is an error, never a reset.
+        for bad in [b"next=banana\n".as_slice(), b"next=123\n", b"exhausted\n"] {
+            std::fs::write(dir.path().join(format!("{}.state", key(9))), bad).unwrap();
+            assert!(matches!(
+                store.reserve(&key(9), structure),
+                Err(FileStateStoreError::Corrupt(_))
+            ));
+        }
     }
 
     fn exercise_resume<S: StateStore>(mut store: S) {
@@ -779,52 +768,6 @@ mod test {
             store.state(&key(34)),
             Err(FileStateStoreError::Corrupt(_))
         ));
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn legacy_record_reads_and_upgrades_on_reserve() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = FileStateStore::open(dir.path()).unwrap();
-        let k = key(35);
-        let path = dir.path().join(format!("{k}.state"));
-        std::fs::write(&path, b"next=123\n").unwrap();
-        assert_eq!(store.state(&k).unwrap(), Some(KeyState::Next(123)));
-        assert_eq!(std::fs::read(&path).unwrap(), b"next=123\n");
-        assert_eq!(
-            store.reserve(&k, Structure::balanced(8).unwrap()).unwrap(),
-            Some(123)
-        );
-        let upgraded = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            upgraded.starts_with("shrincs-state 1\n") && upgraded.contains("\nstate next 124\n")
-        );
-        assert_eq!(store.state(&k).unwrap(), Some(KeyState::Next(124)));
-        let ex_path = dir.path().join(format!("{}.state", key(36)));
-        std::fs::write(&ex_path, b"exhausted\n").unwrap();
-        assert_eq!(store.state(&key(36)).unwrap(), Some(KeyState::Exhausted));
-        assert_eq!(std::fs::read(&ex_path).unwrap(), b"exhausted\n");
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn malformed_legacy_records_are_corrupt() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FileStateStore::open(dir.path()).unwrap();
-        let k = key(37);
-        let path = dir.path().join(format!("{k}.state"));
-        for bad in [
-            b"next=123".as_slice(),
-            b"next=0123\n",
-            b" next=123\n",
-            b"next=123\n\n",
-        ] {
-            std::fs::write(&path, bad).unwrap();
-            assert!(matches!(
-                store.state(&k),
-                Err(FileStateStoreError::Corrupt(_))
-            ));
-        }
     }
 
     #[cfg(feature = "std")]
