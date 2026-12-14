@@ -15,6 +15,10 @@ use super::{MrKey, MrLeaf, ShrincsPk, split_sig_and_sighash};
 /// conflicting ones) for inputs whose witness spends the `pk_mr(shrincs(key))` leaf built by
 /// [`wallet_descriptor`](super::wallet_descriptor). Stateless signatures, ECC spends, and other
 /// keys' spends are ignored.
+///
+/// This reports signature encodings seen in the wallet's transactions. It does not verify them,
+/// and it cannot see signatures that were never published. Use it only as a warning that another
+/// signer may be active. Never use it to grant, resume or lower a counter.
 pub fn highest_used_counter(wallet: &Wallet, key: &PublicKey, structure: Structure) -> Option<u64> {
     let target = MrLeaf::single(MrKey::Shrincs(ShrincsPk::from_bytes(key.to_bytes()))).encode();
     wallet
