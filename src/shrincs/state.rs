@@ -12,15 +12,14 @@
 //!   returns ("store, then sign"), and must never return the same counter twice for a key.
 //! * A key has state only if it was [registered](StateStore::register) when it was generated, or
 //!   [resumed](StateStore::resume) from the live counter that every signer of the key allocates
-//!   from. A key the store does not know, for example one restored from a seed backup, has no
-//!   state and must sign statelessly.
+//!   from. A key the store does not know, for example one restored from a seed backup, has no state
+//!   and must sign statelessly.
 //! * State is never rolled back: [`StateStore::resume`] only raises a counter, and an
 //!   [exhausted](StateStore::mark_exhausted) key stays exhausted.
-//! * Never resume from a copy of the state, such as a backup, a snapshot or another device's
-//!   file, nor from the counters seen on chain: none of them shows which counters were used by
-//!   signatures that were never published.
-//! * Two devices must never sign with the same key unless they allocate from the same live
-//!   counter.
+//! * Never resume from a copy of the state, such as a backup, a snapshot or another device's file,
+//!   nor from the counters seen on chain: none of them shows which counters were used by signatures
+//!   that were never published.
+//! * Two devices must never sign with the same key unless they allocate from the same live counter.
 //!
 //! [`MemoryStateStore`] is for tests and for keys which live no longer than the process.
 //! [`FileStateStore`] persists counters on a filesystem, which is only as rollback-resistant as
@@ -254,8 +253,8 @@ mod file {
         /// If a previous process crashed while reserving a counter, the lock file is left behind
         /// on purpose: whether the counter was consumed is unknown. Removing the lock file by hand
         /// is only safe after [marking the key exhausted](StateStore::mark_exhausted) (which takes
-        /// no lock and writes a permanent marker that survives any late writer) or after making sure
-        /// no signature was released.
+        /// no lock and writes a permanent marker that survives any late writer) or after making
+        /// sure no signature was released.
         Locked(PathBuf),
         /// The state file does not have the expected content.
         Corrupt(PathBuf),
