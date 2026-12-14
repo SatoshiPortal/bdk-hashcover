@@ -437,11 +437,96 @@ fn highest_used_counter_ignores_fake_signature_spending_foreign_output() {
             script_pubkey: w.peek_address(KeychainKind::External, 0).script_pubkey(),
         }],
     };
+    let pay_txid = pay_tx.compute_txid();
     w.apply_unconfirmed_txs([(pay_tx, 10)]);
+    assert!(w.tx_graph().get_tx(pay_txid).is_some());
 
     assert!(w.tx_graph().get_txout(foreign_outpoint).is_some());
     assert!(w.spk_index().txout(foreign_outpoint).is_none());
     assert_eq!(p2mr::highest_used_counter(&w, &pk, s), None);
+}
+
+#[test]
+fn highest_used_counter_follows_address_discovery() {
+    use bdk_wallet::KeychainKind::External;
+    use bdk_wallet::bitcoin::{
+        Network, Txid,
+        bip32::{Xpriv, Xpub},
+    };
+    use bdk_wallet::chain::keychain_txout::DEFAULT_LOOKAHEAD;
+
+    let secp = Secp256k1::new();
+    let master = Xpriv::new_master(Network::Regtest, &[42; 32]).unwrap();
+    let account = Xpub::from_priv(&secp, &master).to_string();
+    let structure = Structure::unbalanced(4);
+    let (sk, pk) = shrincs::scheme::keygen(&[7; 48], structure).unwrap();
+    let (receive, change) = p2mr::wallet_descriptors(&account, &pk);
+    let create_wallet = || {
+        Wallet::create(receive.clone(), change.clone())
+            .network(Network::Regtest)
+            .create_wallet_no_persist()
+            .unwrap()
+    };
+    let mut signing = create_wallet();
+    let high = DEFAULT_LOOKAHEAD;
+    let _ = signing.reveal_addresses_to(External, high);
+    let funding = Transaction {
+        version: transaction::Version::TWO,
+        lock_time: absolute::LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint::new(Txid::from_byte_array([42; 32]), 0),
+            ..Default::default()
+        }],
+        output: [high, 0]
+            .into_iter()
+            .map(|index| TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: signing.peek_address(External, index).script_pubkey(),
+            })
+            .collect(),
+    };
+    signing.apply_unconfirmed_txs([(funding.clone(), 1)]);
+    let outpoint = OutPoint::new(funding.compute_txid(), 0);
+    let recipient = signing.peek_address(External, 0).script_pubkey();
+    let mut store = MemoryStateStore::new();
+    store.resume(&pk, structure, 3).unwrap();
+    let mut signer = ShrincsSigner::new(sk, store);
+    let mut builder = signing.build_tx();
+    builder
+        .add_utxo(outpoint)
+        .unwrap()
+        .manually_selected_only()
+        .fee_absolute(Amount::from_sat(1000))
+        .drain_to(recipient);
+    let mut psbt = builder.finish().unwrap();
+    p2mr::sign_shrincs(&mut psbt, &mut signer).unwrap();
+    assert!(signing.finalize_psbt(&mut psbt).unwrap());
+    let valid = p2mr::verify_finalized_psbt_input(&psbt, 0).unwrap();
+    assert_eq!(
+        shrincs::counter_of(structure, valid.shrincs_signatures[0].1),
+        Some(3)
+    );
+    let spend = psbt.extract_tx().unwrap();
+    assert_eq!(spend.input[0].previous_output, outpoint);
+
+    // Output 0 is just beyond the initial lookahead. Output 1 extends it, so the
+    // wallet now recognizes both scripts, even if it only indexed the second outpoint.
+    let mut observer = create_wallet();
+    assert!(!observer.is_mine(funding.output[0].script_pubkey.clone()));
+    observer.apply_unconfirmed_txs([(funding, 1), (spend.clone(), 2)]);
+    let prevout = observer.tx_graph().get_txout(outpoint).unwrap();
+    assert!(observer.is_mine(prevout.script_pubkey.clone()));
+    assert!(observer.tx_graph().get_tx(spend.compute_txid()).is_some());
+    let live = p2mr::highest_used_counter(&observer, &pk, structure);
+    let reloaded = Wallet::load()
+        .load_wallet_no_persist(observer.take_staged().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        p2mr::highest_used_counter(&reloaded, &pk, structure),
+        Some(3)
+    );
+    assert_eq!(live, Some(3));
 }
 
 #[test]
